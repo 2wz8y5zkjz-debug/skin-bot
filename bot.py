@@ -1,4 +1,4 @@
-import json, os, time
+import json, math, os, time
 import requests
 
 MIN_RABATT = 50  # Prozent unter Marktwert
@@ -17,16 +17,25 @@ def holen(url, **kwargs):
     return r.json()
 
 
-def dmarket_preis(name):
-    """Niedrigstes DMarket-Angebot in USD, sonst None."""
-    daten = holen("https://api.dmarket.com/exchange/v1/market/items",
-                  params={"gameId": "a8db", "title": name, "currency": "USD",
-                          "orderBy": "price", "orderDir": "asc", "limit": 50},
-                  headers=UA)
-    preise = [int(o["price"]["USD"]) / 100 for o in daten["objects"]
-              if o["title"] == name]
-    time.sleep(0.5)
-    return min(preise, default=None)
+def dmarket_preis(name, vergleich):
+    """Günstigstes DMarket-Angebot in USD, sonst None."""
+    try:
+        r = requests.post(
+            "https://api.dmarket.com/marketplace-api/v1/aggregated-prices",
+            json={"limit": "100", "filter": {"game": "a8db", "titles": [name]}},
+            headers=UA, timeout=30)
+        time.sleep(0.5)
+        r.raise_for_status()
+        for eintrag in r.json()["aggregatedPrices"]:
+            if eintrag["title"] == name:
+                wert = float(eintrag["offerBestPrice"]["Amount"])
+                if wert > 0:
+                    # Dollar oder Cent? Nimm, was näher am CSFloat-Preis liegt
+                    return min((wert, wert / 100),
+                               key=lambda w: abs(math.log(w / vergleich)))
+    except Exception as fehler:  # DMarket-Ausfall soll den Bot nicht stoppen
+        print(f"DMarket-Fehler bei {name}: {fehler}")
+    return None
 
 
 # Angebote von Skinport, Vergleichspreise von CSFloat (alles in USD)
@@ -59,12 +68,12 @@ for item in angebote:
     if preis >= seen.get(name, float("inf")):
         continue  # schon gemeldet
 
-    dm = dmarket_preis(name)
+    dm = dmarket_preis(name, float_preis)
     marktwert = min(float_preis, dm) if dm else float_preis  # vorsichtig rechnen
     if preis > marktwert * grenze:
         continue
 
-    dm_text = f"${dm:.2f}" if dm else "kein Angebot"
+    dm_text = f"${dm:.2f}" if dm else "nicht verfügbar"
     text = (f"**{name}**\nSkinport: ${preis:.2f} "
             f"(-{(1 - preis / marktwert) * 100:.0f} %)\n"
             f"CSFloat: ${float_preis:.2f} | DMarket: {dm_text}\n{item['item_page']}")
